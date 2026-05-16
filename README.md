@@ -2,244 +2,283 @@
 
 A Python CLI tool that monitors Amazon product prices and automatically purchases items when they drop below your configured thresholds.
 
+> **Warning:** Automated purchasing may violate Amazon's Terms of Service and can result in account suspension. Use at your own risk. See [Warnings](#warnings) below.
+
 ## Features
 
-- **Multi-region support**: US, UK, Germany, France, Italy, Spain, Canada, Japan
-- **Async price checking**: Efficient concurrent monitoring
-- **Auto-purchase**: Automatically completes checkout when price drops
-- **Dry-run mode**: Test your setup without placing real orders
-- **Persistent session**: Saves login session across runs
-- **Price history**: SQLite database tracks all price checks and purchases
-- **Idempotent purchases**: Won't re-buy after first successful purchase
-- **Realistic behavior**: Random delays, stealth headers to avoid detection
+- Config-driven: ASIN + per-product max price threshold
+- Monitors prices on a jittered interval (default 30 min)
+- Auto-purchases via full Playwright-driven checkout when price drops
+- Dry-run mode: simulates the flow, exits before Add to Cart — safe for testing
+- Persistent browser session: log in once, cookies reused across runs
+- SQLite price history and purchase log
+- Idempotent: won't re-buy a product already successfully purchased
+- Hard cap on purchases per run
 
 ## Prerequisites
 
-- Python 3.11 or higher
+- **Python 3.11 or higher** (uses `tomllib` from stdlib, requires 3.11+)
+  - Check: `python3 --version`
 - macOS, Linux, or Windows
-- An Amazon account with a saved payment method
-- A credit card on file for purchase authorization
+- An Amazon account with a saved default payment method and shipping address (required for 1-click checkout to work)
+- `sqlite3` CLI for inspecting data (optional; ships with most systems)
 
 ## Installation
 
-1. Clone the repository:
-```bash
-git clone <repo-url>
-cd amazon-buy-scraper
-```
+1. Clone the repo:
+   ```bash
+   git clone https://github.com/franciscoturdera00/amazon-buy-scraper.git
+   cd amazon-buy-scraper
+   ```
 
-2. Install Python dependencies:
-```bash
-pip install -r requirements.txt
-playwright install chromium
-```
+2. Create and activate a virtual environment (recommended):
+   ```bash
+   python3 -m venv .venv
+   source .venv/bin/activate      # macOS / Linux
+   .venv\Scripts\activate.bat     # Windows
+   ```
 
-3. Copy and customize the config:
-```bash
-cp config.example.toml config.toml
-# Edit config.toml with your target products and prices
-```
+3. Install Python dependencies:
+   ```bash
+   pip install -r requirements.txt
+   ```
+
+4. Install the Chromium browser used by Playwright:
+   ```bash
+   playwright install chromium
+   ```
 
 ## Configuration
 
-Edit `config.toml`:
+Copy the example config and edit it:
+```bash
+cp config.example.toml config.toml
+```
+
+`config.toml` is gitignored — it won't be committed.
+
+### Full field reference
 
 ```toml
 [settings]
-poll_interval_minutes = 30      # How often to check prices
-poll_jitter_minutes = 10        # Random variance in check timing
-max_purchases_per_run = 3       # Max items to buy per cycle
-dry_run = false                 # Set to true to test without purchasing
-profile_dir = "~/.amazon-scraper-profile"  # Session storage location
+poll_interval_minutes = 30   # Base interval between price checks (integer, minutes)
+poll_jitter_minutes = 10     # Random ± variance added to each interval (prevents fixed cadence)
+max_purchases_per_run = 3    # Hard cap: at most this many purchases per monitoring cycle
+dry_run = false              # true = simulate, exit before Add to Cart; false = real purchases
+profile_dir = "~/.amazon-scraper-profile"  # Where Playwright stores your login session
 
 [[products]]
-asin = "B0C2XY3ZQ9"             # Amazon ASIN from product URL
-region = "US"                   # US, UK, DE, FR, IT, ES, CA, JP
-max_price = 29.99               # Purchase if current price <= this
-name = "Fire TV Stick 4K"       # Optional label for logs
+asin = "B0C2XY3ZQ9"    # Amazon product ID — extract from URL: amazon.com/dp/<ASIN>
+region = "US"          # Marketplace: US, UK, DE, FR, IT, ES, CA, JP
+max_price = 29.99      # Buy when observed price <= this value (in the marketplace's currency)
+name = "Fire TV Stick" # Optional label used in logs (no effect on behavior)
+
+# Add more [[products]] blocks for additional items
 ```
 
-Get ASINs from Amazon product URLs:
-- URL: `https://www.amazon.com/dp/B0C2XY3ZQ9/...`
-- ASIN: `B0C2XY3ZQ9`
+**Finding an ASIN:** Look at any Amazon product URL — the ASIN is the 10-character string after `/dp/`:
+```
+https://www.amazon.com/dp/B0C2XY3ZQ9/ref=...
+                              ^^^^^^^^^^
+                              ASIN = B0C2XY3ZQ9
+```
 
-## First-Time Setup
+**`max_price` currency:** Matches the marketplace — USD for US, GBP for UK, EUR for DE/FR/IT/ES, CAD for CA, JPY for JP.
 
-1. Set up your Amazon login (required once):
+## First-time login setup
+
+The script uses a Playwright-managed browser profile stored at `profile_dir` (default `~/.amazon-scraper-profile`). You log in once interactively; the session persists across future runs.
+
 ```bash
 python main.py --check-login
 ```
 
-The browser will open. Log in to Amazon and complete any 2FA if prompted, then return to the terminal and press Enter.
+What happens:
+1. A Chromium window opens to `amazon.com`
+2. Log into your Amazon account (complete 2FA if prompted)
+3. Return to the terminal and press Enter
+4. The session is saved to `~/.amazon-scraper-profile/` (gitignored)
 
-2. Test with dry-run mode first:
+**Never share or commit the `profile_dir` — it contains your authenticated session.**
+
+## Running
+
+### Step 1: Dry run (always do this first)
+
 ```bash
 python main.py --config config.toml --dry-run --once
 ```
 
-This will check prices once and simulate the full checkout flow without placing any orders. You'll see logs like:
+This checks prices once for all configured products and, if any are at or below threshold, runs the buy flow up to — but not including — "Add to Cart". Nothing is added to your cart. You'll see a log line like:
 ```
-DRY RUN MODE - Would click 'Place your order' here
+WARNING - B0C2XY3ZQ9: DRY RUN — would purchase at current price 25.99
 ```
 
-3. Once confident, run in real mode:
+### Step 2: Continuous monitoring
+
 ```bash
 python main.py --config config.toml
 ```
 
-## Usage
+Polls prices on the configured interval. Purchases automatically when price <= threshold. Stop with `Ctrl+C` — safe to interrupt between cycles; the next run resumes from scratch (idempotency prevents duplicate purchases).
 
-### Daily Monitoring
-```bash
-# Run the monitor (polls every 30 min ± jitter, purchases when price drops)
-python main.py --config config.toml
-```
+### Other modes
 
-### Single Price Check
-```bash
-# Check prices once and exit (no polling loop)
-python main.py --config config.toml --once
-```
+| Command | Behaviour |
+|---|---|
+| `python main.py --config config.toml --once` | Check prices once and exit, no polling loop |
+| `python main.py --config config.toml --dry-run` | Continuous monitoring but never purchase |
+| `python main.py --check-login` | Re-run the login flow to refresh the session |
 
-### Dry Run (Simulate)
-```bash
-# Test purchase flow without placing actual orders
-python main.py --config config.toml --dry-run
-```
+`--dry-run` on the command line overrides `dry_run = false` in config.
 
-### Re-login if Session Expired
-```bash
-python main.py --check-login
-```
+## How it works
 
-## How It Works
+### Monitoring loop
 
-### Monitoring Loop
-1. Check all configured products on Amazon
-2. Log price to SQLite database
-3. If price <= threshold AND not already purchased: trigger auto-buy
-4. Sleep for `poll_interval ± jitter` minutes
-5. Repeat
+1. For each configured product, navigate to `amazon.com/dp/<ASIN>` (or the regional equivalent)
+2. Extract the current price
+3. Log it to SQLite
+4. If price ≤ max_price AND product not already purchased AND purchase cap not reached: trigger buy flow
+5. Sleep `poll_interval ± jitter` minutes
+6. Repeat
 
-### Purchase Flow
-1. Navigate to product page
-2. Click "Add to Cart"
-3. Proceed to checkout
-4. In **dry-run mode**: stop here (log "would have purchased")
-5. In **real mode**: click "Place your order" to finalize purchase
-6. Log result to database
+### Buy flow
+
+| Step | dry_run = true | dry_run = false |
+|---|---|---|
+| Navigate to product page | yes | yes |
+| Extract current price | yes | yes |
+| **Exit here (dry run)** | **yes — returns "dry_run"** | — |
+| Click "Add to Cart" | — | yes |
+| Navigate to cart | — | yes |
+| Click "Proceed to checkout" | — | yes |
+| Click "Place your order" | — | yes |
+| Log outcome to database | yes | yes |
 
 ### Idempotency
-Once a product is successfully purchased, it's marked in the database. Future price drops won't re-trigger a purchase. To reset (e.g., if purchase failed or you want to try again):
 
-```sql
--- Remove purchase record to allow re-purchase
-sqlite3 prices.db "DELETE FROM buy_attempts WHERE asin='B0C2XY3ZQ9' AND status='success'"
+Before purchasing, the script atomically checks the database for an existing `status='success'` record for that `(asin, region)`. If found, it skips. This uses a `BEGIN EXCLUSIVE` SQLite transaction, so it's safe even if two instances run simultaneously.
+
+Once a product is purchased, it stays skipped until you manually remove the record (see [Reset a purchased product](#reset-a-purchased-product) below).
+
+## Logs and data
+
+**Logs:** Written to both stdout and `scraper.log` (in the current directory, gitignored).
+
+```
+2026-05-16 14:23:45 INFO  B0C2XY3ZQ9 (US): $25.99 USD
+2026-05-16 14:23:45 WARNING B0C2XY3ZQ9: Price 25.99 <= threshold 29.99, triggering purchase
+2026-05-16 14:24:45 INFO  B0C2XY3ZQ9: Order placed successfully!
 ```
 
-## Database
+**Database:** `prices.db` in the current working directory (gitignored). Three tables:
 
-SQLite database (`prices.db`) contains three tables:
+| Table | Contents |
+|---|---|
+| `products` | Configured items and thresholds |
+| `price_history` | Every price check with timestamp |
+| `buy_attempts` | Every purchase attempt with status and timestamp |
 
-- **products**: Configured items and thresholds
-- **price_history**: All price checks with timestamps
-- **buy_attempts**: Purchase logs with status and timestamps
+### Inspect price history
 
-Check price history:
 ```bash
-sqlite3 prices.db "SELECT * FROM price_history ORDER BY checked_at DESC LIMIT 10"
+sqlite3 prices.db "SELECT asin, price, currency, checked_at FROM price_history ORDER BY checked_at DESC LIMIT 20"
 ```
 
-Check purchase attempts:
+### Inspect purchase attempts
+
 ```bash
-sqlite3 prices.db "SELECT * FROM buy_attempts"
+sqlite3 prices.db "SELECT asin, region, price_at_attempt, attempted_at, status FROM buy_attempts"
 ```
 
-## Logging
+### Reset a purchased product
 
-Logs are written to both `scraper.log` and stdout:
-
-```
-2026-05-16 14:23:45,123 - scraper.monitor - INFO - B0C2XY3ZQ9 (US): $25.99 USD
-2026-05-16 14:23:45,456 - scraper.monitor - WARNING - B0C2XY3ZQ9: Price 25.99 <= threshold 29.99, triggering purchase
-2026-05-16 14:24:12,789 - scraper.buyer - INFO - Starting purchase flow for B0C2XY3ZQ9...
-2026-05-16 14:24:45,012 - scraper.buyer - INFO - Order placed successfully!
+To allow a product to be purchased again (e.g., after a refund):
+```bash
+sqlite3 prices.db "DELETE FROM buy_attempts WHERE asin='B0C2XY3ZQ9' AND region='US' AND status='success'"
 ```
 
-## Important Warnings
+### Clear all data and start fresh
 
-### Amazon Terms of Service
-This tool automates purchases on Amazon. While normal price monitoring is allowed, automated purchasing may violate Amazon's Terms of Service. **Use at your own risk.**
-
-### Account Safety
-- **Never share your `~/.amazon-scraper-profile` directory** — it contains your authenticated session
-- Keep `config.toml` private (has your personal price thresholds)
-- Monitor `scraper.log` for suspicious activity
-- If your account is suspended, you may not be able to recover it
-
-### Best Practices
-- Test with `--dry-run` first
-- Start with `--once` mode to verify behavior before continuous monitoring
-- Monitor logs frequently during initial runs
-- Set conservative price thresholds to avoid accidental purchases
-- Keep max_purchases_per_run low (3 is the default)
-- Use realistic poll intervals (30 min or longer)
-
-### Limitations
-- Cannot handle 2FA during checkout (must be already logged in)
-- CAPTCHA challenges will block the purchase (logged as 'blocked')
-- Works best on products with standard Amazon checkout
-- Regional differences in Amazon UI may cause failures
-- Login session may expire (re-run `--check-login` if needed)
+```bash
+rm prices.db
+```
+The database is recreated automatically on next run.
 
 ## Troubleshooting
 
-### "Login required" Error
+### "Login required" in logs
+
+The session expired. Re-run the login setup:
 ```bash
 python main.py --check-login
-# Log in again, then retry
 ```
 
-### Price Not Extracted
-Check the logs for details. Amazon's HTML structure may have changed. File an issue with the product ASIN and region.
+### Price not extracted
 
-### Purchases Blocked
-If you see `status='blocked'` in the database:
-- CAPTCHA encountered (Amazon detected automation)
-- Login session expired
-- Payment method rejected
+Amazon's HTML structure may have changed. Check the logs for the ASIN and region, then open that product page manually to confirm it's accessible. If the product page shows a CAPTCHA, the session may need refreshing.
 
-Wait a few hours or days before retrying, or use a different payment method.
+### `status='blocked'` in buy_attempts
 
-### Cannot Reset Purchases
+Amazon detected the automation. This typically means:
+- CAPTCHA on the checkout page
+- Login session expired mid-checkout
+- Payment method issue
+
+Wait several hours before retrying. Run `--check-login` to refresh the session.
+
+### Database locked
+
+Only one instance should run at a time. If a previous run was killed mid-write:
 ```bash
-sqlite3 prices.db "UPDATE buy_attempts SET status='failed' WHERE status='success' AND asin='B0C2XY3ZQ9'"
-# Next price drop will trigger purchase again
+rm -f prices.db-wal prices.db-shm
 ```
 
-## Development
+### Windows: `playwright install` fails
 
-Run tests:
+Run the command prompt as Administrator, or install manually:
 ```bash
-pytest tests/
+python -m playwright install chromium
 ```
 
-Code structure:
-- `main.py`: CLI entrypoint
-- `scraper/config.py`: Load and validate TOML config
-- `scraper/db.py`: SQLite schema and helpers
-- `scraper/browser.py`: Playwright session with stealth patches
-- `scraper/monitor.py`: Price-checking loop
-- `scraper/buyer.py`: Purchase automation logic
+### Session stored in unexpected location
+
+The profile is stored at the path set in `profile_dir` in your `config.toml`. Default is `~/.amazon-scraper-profile` (expands to `C:\Users\<you>\.amazon-scraper-profile` on Windows). To move it, update `profile_dir` and move the directory.
+
+## Warnings
+
+### Amazon Terms of Service
+
+Automated purchasing on Amazon is not explicitly permitted and may violate the [Amazon Conditions of Use](https://www.amazon.com/gp/help/customer/display.html?nodeId=508088). Amazon may suspend or permanently close accounts found to be using automation tools.
+
+**This software is provided for educational purposes. Use entirely at your own risk.**
+
+### Account safety
+
+- **Never commit or share your `profile_dir`** — it contains your full authenticated session. Anyone with that directory can make purchases on your account.
+- Keep `config.toml` private (gitignored by default).
+- Set conservative thresholds. A misconfigured `max_price` can trigger unintended purchases.
+- Keep `max_purchases_per_run` low and monitor `scraper.log` during initial runs.
+
+### No 2FA during checkout
+
+2FA is only supported during the initial `--check-login` step. If Amazon requires additional verification mid-checkout, the buy attempt will log as `blocked`.
+
+## Project structure
+
+```
+main.py                  CLI entrypoint
+scraper/
+  config.py              Load and validate config.toml
+  db.py                  SQLite schema and helpers
+  browser.py             Playwright session management
+  monitor.py             Price-checking loop
+  buyer.py               Purchase automation
+config.example.toml      Config template (copy to config.toml)
+requirements.txt         Python dependencies
+```
 
 ## License
 
 MIT
-
-## Support
-
-For issues, check `scraper.log` first. Common problems:
-- Missing `config.toml` — run `cp config.example.toml config.toml`
-- Playwright not installed — run `playwright install chromium`
-- Login expired — run `python main.py --check-login`
-- Database locked — close other instances and delete `.db-wal` files
