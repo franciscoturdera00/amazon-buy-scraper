@@ -1,0 +1,51 @@
+# Amazon Price Monitor Configuration
+# Copy this file to config.toml and customize for your setup
+
+[settings]
+# How often to check prices (minutes)
+poll_interval_minutes = 30
+
+# Random jitter to vary check times (±minutes)
+poll_jitter_minutes = 10
+
+# Maximum number of products to purchase in a single cycle
+max_purchases_per_run = 3
+
+# If true, simulate purchases without clicking "Place Order"
+dry_run = false
+
+# Directory to store browser profile (cookies, session, etc.)
+# Use a persistent path - your logged-in session will be saved here
+profile_dir = "~/.amazon-scraper-profile"
+
+
+# Add products to monitor
+# Each [[products]] section defines a product to track
+
+[[products]]
+# Amazon ASIN (the product ID in the URL)
+asin = "B0C2XY3ZQ9"
+
+# Region: US, UK, DE, FR, IT, ES, CA, JP
+region = "US"
+
+# Maximum price threshold - purchase if current price <= this
+max_price = 29.99
+
+# Optional: friendly name for logs
+name = "Fire TV Stick 4K"
+
+
+[[products]]
+asin = "B08N5WRWNW"
+region = "US"
+max_price = 199.00
+name = "Sonos Arc"
+
+
+# Example: monitor same product on multiple regions
+[[products]]
+asin = "B0C2XY3ZQ9"
+region = "UK"
+max_price = 25.00
+name = "Fire TV Stick 4K (UK)"

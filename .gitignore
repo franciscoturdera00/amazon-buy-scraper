@@ -1,0 +1,42 @@
+# PM coordination machinery — ephemeral, do not commit
+.lilo-inbox/
+.lilo-outbox/
+.team-state.json
+# .team-history.jsonl is intentionally NOT ignored — it's durable project memory across resumes.
+
+# Secrets / local env
+.env
+.env.local
+.env.*.local
+# Keep .env.example tracked.
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Editor cruft
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Append stack-specific entries below this line (Python __pycache__, Node node_modules, build artifacts, etc.)
+
+# Amazon scraper specific
+*.db
+*.sqlite
+*.sqlite3
+user_data_dir/
+.amazon-scraper-profile/
+amazon-scraper-profile/
+browser-profile/
+config.toml
+scraper.log
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.claude/
+scratchpad/
+.team-history.jsonl
